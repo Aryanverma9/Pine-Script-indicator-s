@@ -1,0 +1,192 @@
+
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0
+//@version=6
+indicator("TAPEQ — Imbalance Tracker", overlay=true, max_boxes_count=500)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// DETECTION
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+groupDetection = "DETECTION"
+
+imbalanceRatio = input.float(3.0, "Imbalance ratio ≥", minval=1.0, step=0.5, group=groupDetection)
+minVolume      = input.float(3, "Min. volume", minval=0, group=groupDetection)
+stackedLevels  = input.int(3, "Stacked levels", minval=1, group=groupDetection)
+
+ticksPerRow = input.int(4, "Ticks per row", minval=1, group=groupDetection)
+vaPercent   = input.int(70, "Value area %", minval=1, maxval=100, group=groupDetection)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// TRACKING
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+groupTracking = "TRACKING"
+
+mitigationMode = input.string(
+     "Price fills the entire zone",
+     "Zone is mitigated when",
+     options=["Price touches the zone", "Price fills the entire zone"],
+     group=groupTracking)
+
+maxLength = input.int(0, "Max length (bars)", minval=0, group=groupTracking)
+
+keepMitigated = input.bool(true, "Keep mitigated zones", group=groupTracking)
+
+lookbackBars = input.int(400, "Look-back (bars)", minval=1, group=groupTracking)
+
+maxZones = input.int(0, "Max zones shown", minval=0, group=groupTracking)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// COLORS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+groupColors = "COLORS"
+
+buyColor = input.color(color.rgb(20, 190, 175), "Buy imbalance (support)", group=groupColors)
+sellColor = input.color(color.rgb(195, 30, 205), "Sell imbalance (resistance)", group=groupColors)
+
+fillOpacity = input.int(30, "Fill opacity", minval=0, maxval=100, group=groupColors)
+
+showBorder = input.bool(false, "Border", group=groupColors)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// FOOTPRINT DATA
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+fp = request.footprint(ticksPerRow, vaPercent, int(math.round(imbalanceRatio * 100)))
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ZONE STORAGE
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+var array<box> zones = array.new<box>()
+var array<int> zoneSides = array.new<int>()
+var array<int> zoneBars = array.new<int>()
+var array<bool> zoneMitigated = array.new<bool>()
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// DRAWING
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+if barstate.isconfirmed
+
+    // Update existing zones
+    if array.size(zones) > 0
+        for i = array.size(zones) - 1 to 0
+
+            b = array.get(zones, i)
+            side = array.get(zoneSides, i)
+            createdBar = array.get(zoneBars, i)
+            mitigated = array.get(zoneMitigated, i)
+
+            topPrice = box.get_top(b)
+            bottomPrice = box.get_bottom(b)
+
+            touched = side == 1 ? low <= topPrice : high >= bottomPrice
+
+            fullyFilled = side == 1 ? low <= bottomPrice : high >= topPrice
+
+            isMitigated = mitigationMode == "Price touches the zone" ? touched : fullyFilled
+
+            expired = maxLength > 0 and bar_index - createdBar >= maxLength
+
+            if not mitigated and (isMitigated or expired)
+
+                if isMitigated and keepMitigated
+                    array.set(zoneMitigated, i, true)
+                    box.set_right(b, bar_index)
+
+                else
+                    box.delete(b)
+                    array.remove(zones, i)
+                    array.remove(zoneSides, i)
+                    array.remove(zoneBars, i)
+                    array.remove(zoneMitigated, i)
+
+            else if not mitigated
+                box.set_right(b, bar_index + 1)
+
+    // Detect new footprint imbalances
+    if not na(fp) and bar_index >= last_bar_index - lookbackBars
+
+        rows = fp.rows()
+
+        int buyCount = 0
+        int sellCount = 0
+
+        float buyStart = na
+        float sellStart = na
+
+        for i = 0 to rows.size() - 1
+
+            r = rows.get(i)
+
+            buyImbalance = r.has_buy_imbalance() and r.buy_volume() >= minVolume
+            sellImbalance = r.has_sell_imbalance() and r.sell_volume() >= minVolume
+
+            // BUY imbalance: consecutive diagonal buy levels
+            if buyImbalance
+                if buyCount == 0
+                    buyStart := r.down_price()
+
+                buyCount += 1
+
+                if buyCount == stackedLevels
+
+                    c = buyColor
+
+                    newZone = box.new(
+                         bar_index,
+                         r.up_price(),
+                         bar_index + 1,
+                         buyStart,
+                         border_color=showBorder ? c : color.new(c, 100),
+                         border_width=1,
+                         bgcolor=color.new(c, 100 - fillOpacity))
+
+                    array.push(zones, newZone)
+                    array.push(zoneSides, 1)
+                    array.push(zoneBars, bar_index)
+                    array.push(zoneMitigated, false)
+
+            else
+                buyCount := 0
+                buyStart := na
+
+            // SELL imbalance: consecutive diagonal sell levels
+            if sellImbalance
+                if sellCount == 0
+                    sellStart := r.down_price()
+
+                sellCount += 1
+
+                if sellCount == stackedLevels
+
+                    c = sellColor
+
+                    newZone = box.new(
+                         bar_index,
+                         r.up_price(),
+                         bar_index + 1,
+                         sellStart,
+                         border_color=showBorder ? c : color.new(c, 100),
+                         border_width=1,
+                         bgcolor=color.new(c, 100 - fillOpacity))
+
+                    array.push(zones, newZone)
+                    array.push(zoneSides, -1)
+                    array.push(zoneBars, bar_index)
+                    array.push(zoneMitigated, false)
+
+            else
+                sellCount := 0
+                sellStart := na
+
+    // Limit displayed zones (0 = unlimited)
+    if maxZones > 0
+        while array.size(zones) > maxZones
+            oldBox = array.shift(zones)
+            box.delete(oldBox)
+            array.shift(zoneSides)
+            array.shift(zoneBars)
+            array.shift(zoneMitigated)
