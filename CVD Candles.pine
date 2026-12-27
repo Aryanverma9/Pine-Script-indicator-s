@@ -1,0 +1,25 @@
+//@version=6
+indicator("CVD Candles", overlay=false)
+
+resetDaily = input.bool(true, "Reset each day")
+upColor = input.color(color.teal, "Up color")
+downColor = input.color(color.red, "Down color")
+
+fp = request.footprint(1, 70)
+
+var float total = 0.0
+if resetDaily and timeframe.change("D")
+    total := 0.0
+
+float cvdOpen = na
+float cvdClose = na
+
+if not na(fp)
+    cvdOpen := total
+    cvdClose := total + fp.delta()
+    total := cvdClose
+
+col = cvdClose >= cvdOpen ? upColor : downColor
+
+plotcandle(cvdOpen, math.max(cvdOpen, cvdClose), math.min(cvdOpen, cvdClose), cvdClose, "CVD", color=col, wickcolor=col, bordercolor=col)
+hline(0, "Zero")
